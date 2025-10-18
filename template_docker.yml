@@ -1,0 +1,185 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: SAM template for Docker-based Lambda deployment with forced updates via DockerImageVersion.
+
+Parameters:
+  DockerImageRepository:
+    Type: String
+    Default: 992382611204.dkr.ecr.us-east-1.amazonaws.com
+    Description: ECR repository for Docker images. Ensure all names are lowercase.
+
+  DockerImageVersion:
+    Type: String
+    Default: latest
+    Description: Dummy version to force Lambda updates. Update this value to redeploy the Lambda function.
+
+  S3BucketName:
+    Type: String
+    Default: image-generator-optimization
+    Description: The S3 bucket where images are stored.
+
+Resources:
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-LambdaExecutionRole"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: LambdaExecutionPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Bedrock Permissions
+              - Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                Resource:
+                  - arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-image-generator-v1
+                  - arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-v2
+
+              # DynamoDB
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:Scan
+                  - dynamodb:UpdateItem
+                  - dynamodb:Query
+                Resource:
+                  - !GetAtt PromptsTable.Arn
+                  - !GetAtt LabelsTable.Arn
+
+              # S3
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                Resource: !Sub "arn:aws:s3:::${S3BucketName}/*"
+
+              # CloudWatch Logs
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: "arn:aws:logs:*:*:*"
+
+              # ECR
+              - Effect: Allow
+                Action:
+                  - ecr:GetAuthorizationToken
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:BatchGetImage
+                  - ecr:SetRepositoryPolicy
+                  - ecr:GetRepositoryPolicy
+                Resource: "*"
+
+  # DynamoDB Table for storing prompts metadata
+  PromptsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: PromptsTable
+      AttributeDefinitions:
+        - AttributeName: prompt_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: prompt_id
+          KeyType: HASH
+      BillingMode: PAY_PER_REQUEST
+
+  # DynamoDB Table for managing labels
+  LabelsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: LabelsTable
+      AttributeDefinitions:
+        - AttributeName: label_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: label_id
+          KeyType: HASH
+      BillingMode: PAY_PER_REQUEST
+
+  # Lambda Functions: AddLabel
+  AddLabelFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-addlabel"
+      PackageType: Image
+      ImageUri: !Sub "${DockerImageRepository}/addlabel:${DockerImageVersion}"
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 128
+
+  # Lambda Functions: GetLabels
+  GetLabelsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-getlabels"
+      PackageType: Image
+      ImageUri: !Sub "${DockerImageRepository}/getlabels:${DockerImageVersion}"
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 128
+
+  # Lambda Functions: OptimizePrompt
+  OptimizePromptFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-optimizeprompt"
+      PackageType: Image
+      ImageUri: !Sub "${DockerImageRepository}/optimizeprompt:${DockerImageVersion}"
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 60
+      MemorySize: 512
+
+  # Lambda Functions: OutpaintImage
+  OutpaintImageFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-outpaintimage"
+      PackageType: Image
+      ImageUri: !Sub "${DockerImageRepository}/outpaintimage:${DockerImageVersion}"
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 120
+      MemorySize: 1024
+
+  # Lambda Functions: SaveMetadata
+  SaveMetadataFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-savemetadata"
+      PackageType: Image
+      ImageUri: !Sub "${DockerImageRepository}/savemetadata:${DockerImageVersion}"
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 60
+      MemorySize: 256
+
+Outputs:
+  AddLabelFunctionArn:
+    Description: ARN of the addLabel Lambda function
+    Value: !GetAtt AddLabelFunction.Arn
+
+  GetLabelsFunctionArn:
+    Description: ARN of the getLabels Lambda function
+    Value: !GetAtt GetLabelsFunction.Arn
+
+  OptimizePromptFunctionArn:
+    Description: ARN of the optimizePrompt Lambda function
+    Value: !GetAtt OptimizePromptFunction.Arn
+
+  OutpaintImageFunctionArn:
+    Description: ARN of the outpaintImage Lambda function
+    Value: !GetAtt OutpaintImageFunction.Arn
+
+  SaveMetadataFunctionArn:
+    Description: ARN of the saveMetadata Lambda function
+    Value: !GetAtt SaveMetadataFunction.Arn

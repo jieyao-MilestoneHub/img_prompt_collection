@@ -1,0 +1,86 @@
+name: Build, Push Docker Images, and Deploy to AWS
+
+on:
+  push:
+    branches:
+      - master/titanOutpaint
+
+jobs:
+  build-push-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      # Step 1: Checkout the code
+      - name: Checkout code
+        uses: actions/checkout@v3
+        with:
+          fetch-depth: 0
+
+      # Debug step: Check the current working directory and list all project files
+      - name: Check current working directory
+        run: |
+          echo "Current working directory:"
+          pwd
+
+      - name: List project files in root
+        run: |
+          echo "Files in the root directory:"
+          ls -lah
+
+      - name: List files in lambda_function
+        run: |
+          echo "Files in lambda_function directory:"
+          ls -lah lambda_function
+
+      # Step 2: Configure AWS credentials
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v1
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      # Step 3: Ensure ECR repositories exist
+      - name: Ensure ECR repositories exist
+        run: |
+          functions=("addlabel" "getlabels" "optimizeprompt" "outpaintimage" "savemetadata")
+          for func_name in "${functions[@]}"; do
+            repo_name=$func_name
+            echo "Checking repository: $repo_name"
+            aws ecr describe-repositories --repository-names $repo_name --region ${{ secrets.AWS_REGION }} || \
+            aws ecr create-repository --repository-name $repo_name --region ${{ secrets.AWS_REGION }}
+          done
+        shell: bash
+
+      # Step 4: Log in to Amazon ECR
+      - name: Log in to Amazon ECR
+        run: |
+          aws ecr get-login-password --region ${{ secrets.AWS_REGION }} | docker login --username AWS --password-stdin ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com
+        shell: bash
+
+      # Step 5: Build and push Docker images for each Lambda function
+      - name: Build and push Docker images
+        env:
+          DOCKER_IMAGE_VERSION: ${{ github.run_number }}
+        run: |
+          functions=("addlabel" "getlabels" "optimizeprompt" "outpaintimage" "savemetadata")
+          for func_name in "${functions[@]}"; do
+            func_path="lambda_function/$func_name"
+            if [ -d "$func_path" ]; then
+              echo "Building and pushing Docker image for $func_name..."
+              docker build -t ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/$func_name:${DOCKER_IMAGE_VERSION} \
+                --file "$func_path/Dockerfile" .
+              docker push ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/$func_name:${DOCKER_IMAGE_VERSION}
+
+              # Update Lambda function to use the new image tag
+              echo "Updating Lambda function for $func_name with new image tag..."
+              aws lambda update-function-code \
+                --function-name image-generator-optimization-$func_name \
+                --image-uri ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.${{ secrets.AWS_REGION }}.amazonaws.com/$func_name:${DOCKER_IMAGE_VERSION} \
+                --region ${{ secrets.AWS_REGION }}
+            else
+              echo "Directory $func_path not found, skipping..."
+              exit 1
+            fi
+          done
+        shell: bash

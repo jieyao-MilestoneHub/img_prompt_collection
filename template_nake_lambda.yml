@@ -1,0 +1,207 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: SAM template to deploy Lambda functions, DynamoDB tables, and S3 bucket for image outpainting and metadata management with shared Lambda Layer.
+
+Parameters:
+  S3BucketName:
+    Type: String
+    Default: image-generator-optimization
+    Description: The S3 bucket where images are stored.
+
+  S3Prefix:
+    Type: String
+    Default: prompt-engineer-manul
+    Description: The S3 prefix where Lambda function code is stored.
+
+  SharedLayerArn:
+    Type: String
+    Default: "arn:aws:lambda:us-east-1:992382611204:layer:SharedDependenciesLayer:4"
+    Description: ARN of the shared Lambda Layer containing common dependencies.
+
+Resources:
+  # DynamoDB Table to store prompts metadata
+  PromptsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: PromptsTable
+      AttributeDefinitions:
+        - AttributeName: prompt_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: prompt_id
+          KeyType: HASH
+      BillingMode: PAY_PER_REQUEST
+
+  # DynamoDB Table for managing labels
+  LabelsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: LabelsTable
+      AttributeDefinitions:
+        - AttributeName: label_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: label_id
+          KeyType: HASH
+      BillingMode: PAY_PER_REQUEST
+
+  # IAM Role for Lambda Execution with necessary permissions
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "${AWS::StackName}-LambdaExecutionRole"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service:
+                - lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: LambdaExecutionPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # DynamoDB permissions
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:Scan
+                  - dynamodb:UpdateItem
+                  - dynamodb:Query
+                Resource:
+                  - !GetAtt PromptsTable.Arn
+                  - !GetAtt LabelsTable.Arn
+              # S3 permissions
+              - Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                Resource: !Sub "arn:aws:s3:::${S3BucketName}/*"
+              # Logs permissions
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: "arn:aws:logs:*:*:*"
+
+  # Lambda Function: optimizePrompt
+  OptimizePromptFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-optimizePrompt"
+      Handler: optimizePrompt.lambda_handler
+      Runtime: python3.11
+      CodeUri:
+        Bucket: !Ref S3BucketName
+        Key: !Sub "${S3Prefix}/lambda/optimizePrompt.zip"
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 60
+      MemorySize: 512
+      Layers:
+        - !Ref SharedLayerArn
+      Environment:
+        Variables:
+          CLAUDE_MODEL_ID: "anthropic.claude-v2"
+
+  # Lambda Function: outpaintImage
+  OutpaintImageFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-outpaintImage"
+      Handler: outpaintImage.lambda_handler
+      Runtime: python3.11
+      CodeUri:
+        Bucket: !Ref S3BucketName
+        Key: !Sub "${S3Prefix}/lambda/outpaintImage.zip"
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 120
+      MemorySize: 1024
+      Layers:
+        - !Ref SharedLayerArn
+      Environment:
+        Variables:
+          S3_BUCKET_NAME: !Ref S3BucketName
+
+  # Lambda Function: getLabels
+  GetLabelsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-getLabels"
+      Handler: getLabels.lambda_handler
+      Runtime: python3.11
+      CodeUri:
+        Bucket: !Ref S3BucketName
+        Key: !Sub "${S3Prefix}/lambda/getLabels.zip"
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 128
+      Layers:
+        - !Ref SharedLayerArn
+
+  # Lambda Function: addLabel
+  AddLabelFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-addLabel"
+      Handler: addLabel.lambda_handler
+      Runtime: python3.11
+      CodeUri:
+        Bucket: !Ref S3BucketName
+        Key: !Sub "${S3Prefix}/lambda/addLabel.zip"
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 128
+      Layers:
+        - !Ref SharedLayerArn
+
+  # Lambda Function: saveMetadata
+  SaveMetadataFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-saveMetadata"
+      Handler: saveMetadata.lambda_handler
+      Runtime: python3.11
+      CodeUri:
+        Bucket: !Ref S3BucketName
+        Key: !Sub "${S3Prefix}/lambda/saveMetadata.zip"
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 60
+      MemorySize: 256
+      Layers:
+        - !Ref SharedLayerArn
+      Environment:
+        Variables:
+          PROMPTS_TABLE_NAME: !Ref PromptsTable
+
+Outputs:
+  OptimizePromptFunctionArn:
+    Description: ARN of the Lambda function for optimizing prompts
+    Value: !GetAtt OptimizePromptFunction.Arn
+
+  OutpaintImageFunctionArn:
+    Description: ARN of the Lambda function for outpainting images
+    Value: !GetAtt OutpaintImageFunction.Arn
+
+  GetLabelsFunctionArn:
+    Description: ARN of the Lambda function for getting labels
+    Value: !GetAtt GetLabelsFunction.Arn
+
+  AddLabelFunctionArn:
+    Description: ARN of the Lambda function for adding labels
+    Value: !GetAtt AddLabelFunction.Arn
+
+  SaveMetadataFunctionArn:
+    Description: ARN of the Lambda function for saving metadata
+    Value: !GetAtt SaveMetadataFunction.Arn
+
+  PromptsTableArn:
+    Description: ARN of the DynamoDB table for prompts
+    Value: !GetAtt PromptsTable.Arn
+
+  LabelsTableArn:
+    Description: ARN of the DynamoDB table for labels
+    Value: !GetAtt LabelsTable.Arn
